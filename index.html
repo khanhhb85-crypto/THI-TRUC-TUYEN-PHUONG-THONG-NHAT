@@ -1,0 +1,596 @@
+<!-- ... existing code ... -->
+    <footer class="bg-blue-950 text-sky-200/80 border-t border-blue-900 py-4 text-center text-xs mt-auto">
+        <p id="footerText">© 2026 Ban Tổ Chức Cuộc thi trực tuyến - UBND Phường Thống Nhất.</p>
+    </footer>
+
+    <!-- MODULE KẾT NỐI CƠ SỞ DỮ LIỆU ĐÁM MÂY (LƯU TRỮ TRỰC TUYẾN MIỄN PHÍ) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, deleteDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Khởi tạo cấu hình từ môi trường
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'phuong-thong-nhat-exam';
+        let db = null;
+        let auth = null;
+        let isCloudReady = false;
+
+        async function initCloudStorage() {
+            try {
+                if (typeof __firebase_config === 'undefined') return;
+                const firebaseConfig = JSON.parse(__firebase_config);
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // RULE 3: Xác thực trước khi truy vấn dữ liệu
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                if (!auth.currentUser) return;
+                isCloudReady = true;
+
+                // Lắng nghe đồng bộ Cấu hình cuộc thi, Đơn vị & Ngân hàng đề (Public data - RULE 1)
+                const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'contest_settings', 'main');
+                onSnapshot(settingsDocRef, (snap) => {
+                    if (snap.exists()) {
+                        const data = snap.data();
+                        if (data.contestConfig) {
+                            window.contestConfig = data.contestConfig;
+                            window.applyContestConfigToUI();
+                        }
+                        if (Array.isArray(data.unitList) && data.unitList.length > 0) {
+                            window.unitList = data.unitList;
+                            window.renderUnitDropdown();
+                            if (typeof window.renderAdminUnits === 'function') window.renderAdminUnits();
+                        }
+                        if (Array.isArray(data.questionBank) && data.questionBank.length > 0) {
+                            window.questionBank = data.questionBank;
+                            window.updateBankCountUI();
+                            if (typeof window.renderAdminQuestions === 'function') window.renderAdminQuestions();
+                        }
+                    }
+                }, (err) => {
+                    console.error("Lỗi đồng bộ cấu hình:", err);
+                });
+
+                // Lắng nghe đồng bộ Kết quả thi của tất cả thí sinh (RULE 1 & RULE 2)
+                const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'exam_results');
+                onSnapshot(resultsColRef, (snapshot) => {
+                    const cloudResults = [];
+                    snapshot.forEach(docItem => {
+                        cloudResults.push({ docId: docItem.id, ...docItem.data() });
+                    });
+                    window.submittedResults = cloudResults;
+                    if (typeof window.renderAdminResults === 'function') {
+                        window.renderAdminResults();
+                    }
+                }, (err) => {
+                    console.error("Lỗi đồng bộ kết quả thi:", err);
+                });
+
+            } catch (error) {
+                console.error("Không thể khởi tạo lưu trữ đám mây:", error);
+            }
+        }
+
+        // Các hàm đồng bộ dữ liệu lên đám mây gắn vào window
+        window.syncSettingsToCloud = async function() {
+            if (!isCloudReady || !auth?.currentUser) return;
+            try {
+                const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'contest_settings', 'main');
+                await setDoc(settingsDocRef, {
+                    contestConfig: window.contestConfig,
+                    unitList: window.unitList,
+                    questionBank: window.questionBank,
+                    updatedAt: new Date().toISOString()
+                }, { merge: true });
+            } catch (e) {
+                console.error("Lỗi lưu cấu hình lên hệ thống:", e);
+            }
+        };
+
+        window.saveResultToCloud = async function(resultRecord) {
+            if (!isCloudReady || !auth?.currentUser) return;
+            try {
+                // Dùng email làm ID document để đảm bảo 1 Gmail chỉ có duy nhất 1 bản ghi
+                const safeEmailId = resultRecord.email.toLowerCase().replace(/[^a-z0-9]/g, '_');
+                const resultDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_results', safeEmailId);
+                await setDoc(resultDocRef, resultRecord);
+            } catch (e) {
+                console.error("Lỗi lưu bài dự thi:", e);
+            }
+        };
+
+        window.clearResultsFromCloud = async function() {
+            if (!isCloudReady || !auth?.currentUser) return;
+            try {
+                const resultsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'exam_results');
+                const snapshot = await getDocs(resultsColRef);
+                const deletePromises = [];
+                snapshot.forEach(d => deletePromises.push(deleteDoc(d.ref)));
+                await Promise.all(deletePromises);
+            } catch (e) {
+                console.error("Lỗi xóa dữ liệu trên hệ thống:", e);
+            }
+        };
+
+        // Kích hoạt kết nối khi tải trang
+        initCloudStorage();
+    </script>
+
+    <!-- MODAL 1: MÔ PHỎNG ĐĂNG NHẬP GOOGLE -->
+<!-- ... existing code ... -->
+        // =========================================================================
+        // 2. QUẢN LÝ TRẠNG THÁI & CẤU HÌNH CUỘC THI
+        // =========================================================================
+        window.contestConfig = {
+            orgName: "UBND PHƯỜNG THỐNG NHẤT",
+            subtitle: "Cuộc thi trực tuyến dành cho cán bộ, công chức, viên chức",
+            title: "TÌM HIỂU CẢI CÁCH HÀNH CHÍNH NĂM 2026",
+            startTime: "2026-01-01T07:30",
+            endTime: "2026-12-31T17:00",
+            rules: "• Đối tượng dự thi: Toàn thể cán bộ, công chức, viên chức, người lao động đang công tác tại các cơ quan, đơn vị thuộc Phường Thống Nhất.\n• Hình thức thi: Thi trắc nghiệm trực tuyến trên máy tính hoặc điện thoại thông minh có kết nối Internet.\n• Cấu trúc đề thi: Mỗi bài thi gồm 20 câu hỏi trắc nghiệm ngẫu nhiên (đảo câu hỏi và đáp án) và 01 câu hỏi phụ dự đoán số người trả lời đúng toàn bộ.\n• Thời gian làm bài: Tối đa 30 phút kể từ lúc bấm bắt đầu.\n• Quy định lượt thi: Mỗi thí sinh đăng nhập bằng tài khoản Gmail cá nhân và chỉ được tham gia dự thi duy nhất 01 lần.",
+            prizes: "🥇 01 Giải Nhất: Giấy khen của Chủ tịch UBND Phường kèm tiền thưởng 1.500.000 đồng.\n🥈 02 Giải Nhì: Giấy khen của Chủ tịch UBND Phường kèm tiền thưởng 1.000.000 đồng/giải.\n🥉 03 Giải Ba: Giấy khen của Chủ tịch UBND Phường kèm tiền thưởng 700.000 đồng/giải.\n🏅 05 Giải Khuyến khích: Giấy khen của Chủ tịch UBND Phường kèm tiền thưởng 400.000 đồng/giải.\n🏆 Giải Tập thể: Trao cho 02 đơn vị có tỷ lệ cán bộ, công chức tham gia đạt 100% và có kết quả cao nhất."
+        };
+
+        const DEFAULT_UNITS = [
+            "Đảng ủy - HĐND - UBND Phường Thống Nhất",
+            "Ủy ban MTTQ và các đoàn thể Phường",
+            "Bộ phận Tiếp nhận và Trả kết quả (Một cửa)",
+            "Công an Phường Thống Nhất",
+            "Ban Chỉ huy Quân sự Phường",
+            "Trạm Y tế Phường Thống Nhất",
+            "Trường Mầm non Thống Nhất",
+            "Trường Tiểu học Thống Nhất",
+            "Trường THCS Thống Nhất",
+            "Tổ dân phố / Khu dân cư trên địa bàn Phường",
+            "Đơn vị khác thuộc Phường"
+        ];
+
+        window.unitList = [...DEFAULT_UNITS];
+        let editingUnitIndex = -1; // Lưu vị trí đơn vị đang được sửa
+
+        window.questionBank = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS));
+        window.submittedResults = []; // Lưu danh sách bài đã nộp (đồng bộ trực tuyến)
+
+        // Trạng thái thí sinh hiện tại
+        let currentUser = {
+            email: "",
+            fullName: "",
+            unit: "",
+            phone: ""
+        };
+
+        // Trạng thái bài thi hiện tại
+        let currentExamQuestions = []; // 20 câu đã random và đảo đáp án
+        let userAnswers = {}; // { questionIndex: selectedOptionIndex }
+        let timerInterval = null;
+        let timeRemaining = 30 * 60; // 30 phút = 1800 giây
+        let examStartTime = null;
+
+        // Khởi tạo giao diện ban đầu
+        window.onload = function() {
+            window.applyContestConfigToUI();
+            window.updateBankCountUI();
+            window.renderUnitDropdown();
+        };
+
+        window.updateBankCountUI = function() {
+            const badge = document.getElementById('bankCountBadge');
+            if (badge) badge.textContent = window.questionBank.length;
+            document.getElementById('adminBankCount').textContent = window.questionBank.length;
+        };
+
+        window.renderUnitDropdown = function() {
+            const selectEl = document.getElementById('selectUnit');
+            const currentVal = selectEl.value;
+            selectEl.innerHTML = `<option value="">-- Chọn đơn vị công tác --</option>` + 
+                window.unitList.map(unit => `<option value="${unit.replace(/"/g, '&quot;')}">${unit}</option>`).join('');
+            if (window.unitList.includes(currentVal)) {
+                selectEl.value = currentVal;
+            }
+            document.getElementById('adminUnitCount').textContent = window.unitList.length;
+            const totalBadge = document.getElementById('adminUnitListTotal');
+            if (totalBadge) totalBadge.textContent = window.unitList.length;
+        };
+// ... existing code ...
+        function checkContestTimeStatus() {
+            const now = new Date();
+            const start = new Date(window.contestConfig.startTime);
+            const end = new Date(window.contestConfig.endTime);
+
+            const badge = document.getElementById('contestStatusBadge');
+            const alertBox = document.getElementById('contestTimeAlert');
+            const alertText = document.getElementById('contestTimeAlertText');
+            const btnStart = document.getElementById('btnStartExam');
+
+            if (now < start) {
+                badge.className = "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-bold bg-amber-400/20 text-amber-200 border border-amber-300/30";
+                badge.innerHTML = `<i class="fa-regular fa-hourglass-half"></i> <span>Sắp diễn ra</span>`;
+                alertBox.classList.remove('hidden');
+                alertText.textContent = `Cổng thi chưa mở. Cuộc thi sẽ chính thức bắt đầu vào lúc ${formatDateTimeVN(window.contestConfig.startTime)}.`;
+                btnStart.disabled = true;
+                btnStart.classList.add('opacity-50', 'cursor-not-allowed');
+                return 'UPCOMING';
+            } else if (now > end) {
+                badge.className = "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-bold bg-red-400/20 text-red-200 border border-red-300/30";
+                badge.innerHTML = `<i class="fa-solid fa-lock"></i> <span>Đã kết thúc</span>`;
+                alertBox.classList.remove('hidden');
+                alertText.textContent = `Cuộc thi đã kết thúc vào lúc ${formatDateTimeVN(window.contestConfig.endTime)}. Hệ thống đã đóng cổng nhận bài dự thi.`;
+                btnStart.disabled = true;
+                btnStart.classList.add('opacity-50', 'cursor-not-allowed');
+                return 'ENDED';
+            } else {
+                badge.className = "inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-bold bg-emerald-400/20 text-emerald-200 border border-emerald-300/30";
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span> <span>Đang diễn ra</span>`;
+                alertBox.classList.add('hidden');
+                btnStart.disabled = false;
+                btnStart.classList.remove('opacity-50', 'cursor-not-allowed');
+                return 'ACTIVE';
+            }
+        }
+
+        window.applyContestConfigToUI = function() {
+            document.title = `${window.contestConfig.title} - ${window.contestConfig.orgName}`;
+            document.getElementById('headerOrgName').textContent = window.contestConfig.orgName;
+            document.getElementById('headerSubtitle').textContent = window.contestConfig.subtitle;
+            document.getElementById('headerContestTitle').textContent = window.contestConfig.title;
+            document.getElementById('displayStartTime').textContent = formatDateTimeVN(window.contestConfig.startTime);
+            document.getElementById('displayEndTime').textContent = formatDateTimeVN(window.contestConfig.endTime);
+            document.getElementById('displayRulesContent').textContent = window.contestConfig.rules;
+            document.getElementById('displayPrizesContent').textContent = window.contestConfig.prizes;
+            document.getElementById('footerText').textContent = `© 2026 Ban Tổ Chức ${window.contestConfig.title} - ${window.contestConfig.orgName}.`;
+
+            // Đồng bộ dữ liệu vào form Admin
+            document.getElementById('cfgOrgName').value = window.contestConfig.orgName;
+            document.getElementById('cfgSubtitle').value = window.contestConfig.subtitle;
+            document.getElementById('cfgTitle').value = window.contestConfig.title;
+            document.getElementById('cfgStartTime').value = window.contestConfig.startTime;
+            document.getElementById('cfgEndTime').value = window.contestConfig.endTime;
+            document.getElementById('cfgRules').value = window.contestConfig.rules;
+            document.getElementById('cfgPrizes').value = window.contestConfig.prizes;
+
+            checkContestTimeStatus();
+        };
+
+        async function saveContestConfig(e) {
+            e.preventDefault();
+            const startVal = document.getElementById('cfgStartTime').value;
+            const endVal = document.getElementById('cfgEndTime').value;
+
+            if (new Date(startVal) >= new Date(endVal)) {
+                showMessage("Lỗi mốc thời gian", "Thời gian kết thúc cuộc thi phải diễn ra sau thời gian bắt đầu!", "error");
+                return;
+            }
+
+            window.contestConfig = {
+                orgName: document.getElementById('cfgOrgName').value.trim(),
+                subtitle: document.getElementById('cfgSubtitle').value.trim(),
+                title: document.getElementById('cfgTitle').value.trim(),
+                startTime: startVal,
+                endTime: endVal,
+                rules: document.getElementById('cfgRules').value.trim(),
+                prizes: document.getElementById('cfgPrizes').value.trim()
+            };
+
+            window.applyContestConfigToUI();
+            if (typeof window.syncSettingsToCloud === 'function') {
+                await window.syncSettingsToCloud();
+            }
+            showMessage("Cập nhật thành công", "Thông tin cuộc thi, thời gian, thể lệ và cơ cấu giải thưởng đã được lưu trực tuyến và cập nhật lên Trang chủ!", "success");
+        }
+// ... existing code ...
+            // Kiểm tra xem Gmail này đã thi chưa
+            const alreadyTaken = window.submittedResults.some(r => r.email.toLowerCase() === emailInput);
+            if (alreadyTaken) {
+                closeGoogleLoginSim();
+                showMessage(
+                    "Tài khoản đã dự thi!",
+                    `Tài khoản Gmail (${emailInput}) đã hoàn thành bài dự thi trước đó. Theo thể lệ, mỗi tài khoản chỉ được tham gia 01 lần.`,
+                    "error"
+                );
+                return;
+            }
+// ... existing code ...
+            const status = checkContestTimeStatus();
+            if (status === 'UPCOMING') {
+                showMessage("Cuộc thi chưa bắt đầu", `Cuộc thi sẽ mở cổng vào lúc ${formatDateTimeVN(window.contestConfig.startTime)}. Vui lòng quay lại sau!`, "info");
+                return;
+            }
+            if (status === 'ENDED') {
+                showMessage("Cuộc thi đã kết thúc", `Thời gian nhận bài dự thi đã kết thúc vào lúc ${formatDateTimeVN(window.contestConfig.endTime)}.`, "error");
+                return;
+            }
+
+            if (!currentUser.email) {
+                showMessage("Chưa đăng nhập Gmail", "Vui lòng bấm nút 'Đăng nhập bằng Gmail' ở Bước 1 trước khi bắt đầu làm bài.", "error");
+                return;
+            }
+
+            // Kiểm tra lại lần nữa trước khi vào phòng thi
+            if (window.submittedResults.some(r => r.email.toLowerCase() === currentUser.email.toLowerCase())) {
+                showMessage("Tài khoản đã dự thi", "Mỗi tài khoản Gmail chỉ được dự thi duy nhất 01 lần.", "error");
+                return;
+            }
+
+            if (window.questionBank.length < 20) {
+                showMessage("Ngân hàng đề chưa đủ", `Ngân hàng đề hiện tại chỉ có ${window.questionBank.length} câu, cần tối thiểu 20 câu để bắt đầu thi.`, "error");
+                return;
+            }
+
+            currentUser.fullName = document.getElementById('inputFullName').value.trim();
+            currentUser.unit = document.getElementById('selectUnit').value;
+            currentUser.phone = document.getElementById('inputPhone').value.trim();
+
+            // 1. Lấy ngẫu nhiên 20 câu hỏi từ ngân hàng đề và đảo thứ tự câu hỏi
+            const shuffledQuestions = shuffleArray(window.questionBank).slice(0, 20);
+// ... existing code ...
+        async function submitExam(isAutoTimeout = false) {
+            clearInterval(timerInterval);
+
+            // Tính điểm trắc nghiệm
+            let correctCount = 0;
+            currentExamQuestions.forEach((q, qIdx) => {
+                const chosenIdx = userAnswers[qIdx];
+                if (chosenIdx !== undefined && q.options[chosenIdx].isCorrect) {
+                    correctCount++;
+                }
+            });
+
+            // Lấy giá trị câu tự luận (nếu hết giờ mà chưa nhập thì mặc định là 0)
+            let predictionVal = parseInt(document.getElementById('inputEssayPrediction').value.trim());
+            if (isNaN(predictionVal) || predictionVal < 0) predictionVal = 0;
+
+            // Tính thời gian làm bài
+            const secondsUsed = (30 * 60) - timeRemaining;
+            const minsUsed = Math.floor(secondsUsed / 60);
+            const secsUsed = secondsUsed % 60;
+            const timeTakenStr = `${minsUsed} phút ${secsUsed} giây`;
+
+            // Lưu kết quả vào danh sách hệ thống (khóa tài khoản Gmail này không cho thi lại)
+            const resultRecord = {
+                id: Date.now(),
+                fullName: currentUser.fullName,
+                email: currentUser.email,
+                unit: currentUser.unit,
+                phone: currentUser.phone,
+                score: correctCount,
+                totalQuestions: 20,
+                prediction: predictionVal,
+                timeTaken: timeTakenStr,
+                submittedAt: new Date().toLocaleString('vi-VN')
+            };
+            window.submittedResults.push(resultRecord);
+            if (typeof window.saveResultToCloud === 'function') {
+                await window.saveResultToCloud(resultRecord);
+            }
+
+            // Hiển thị lên màn hình kết quả
+// ... existing code ...
+        // Quản lý danh sách Đơn vị công tác trong Admin
+        window.renderAdminUnits = function() {
+            const container = document.getElementById('adminUnitList');
+            if (!container) return;
+
+            if (window.unitList.length === 0) {
+                container.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Chưa có đơn vị công tác nào. Vui lòng thêm mới ở trên.</p>`;
+                return;
+            }
+
+            container.innerHTML = window.unitList.map((unit, idx) => {
+                if (editingUnitIndex === idx) {
+                    return `
+                        <div class="flex items-center gap-2 p-2.5 rounded-xl border-2 border-blue-400 bg-blue-50/50 text-xs">
+                            <span class="font-bold text-slate-500 w-6">${idx + 1}.</span>
+                            <input type="text" id="editUnitInput_${idx}" value="${unit.replace(/"/g, '&quot;')}" class="flex-grow px-3 py-1.5 rounded-lg border border-blue-300 outline-none bg-white font-medium text-slate-800">
+                            <button type="button" onclick="saveEditUnit(${idx})" class="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg font-bold transition">Lưu</button>
+                            <button type="button" onclick="cancelEditUnit()" class="px-2.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg font-medium transition">Hủy</button>
+                        </div>
+                    `;
+                }
+                return `
+                    <div class="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white transition text-xs">
+                        <div class="flex items-center gap-2">
+                            <span class="font-bold text-slate-400 w-5">${idx + 1}.</span>
+                            <span class="font-semibold text-slate-800">${unit}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick="startEditUnit(${idx})" class="px-2.5 py-1.5 bg-blue-100 hover:bg-blue-200 text-blue-700 rounded-lg font-semibold transition" title="Sửa tên đơn vị">
+                                <i class="fa-solid fa-pen-to-square"></i> Sửa
+                            </button>
+                            <button type="button" onclick="deleteUnit(${idx})" class="px-2.5 py-1.5 bg-red-100 hover:bg-red-200 text-red-700 rounded-lg font-semibold transition" title="Xóa đơn vị">
+                                <i class="fa-solid fa-trash"></i> Xóa
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        };
+
+        async function addNewUnit(e) {
+            e.preventDefault();
+            const input = document.getElementById('inputNewUnitName');
+            const newName = input.value.trim();
+            if (!newName) return;
+
+            if (window.unitList.some(u => u.toLowerCase() === newName.toLowerCase())) {
+                showMessage("Trùng tên đơn vị", "Đơn vị công tác này đã tồn tại trong danh sách!", "error");
+                return;
+            }
+
+            window.unitList.push(newName);
+            input.value = "";
+            window.renderUnitDropdown();
+            window.renderAdminUnits();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+        }
+
+        function startEditUnit(idx) {
+            editingUnitIndex = idx;
+            window.renderAdminUnits();
+            const input = document.getElementById(`editUnitInput_${idx}`);
+            if (input) input.focus();
+        }
+
+        function cancelEditUnit() {
+            editingUnitIndex = -1;
+            window.renderAdminUnits();
+        }
+
+        async function saveEditUnit(idx) {
+            const input = document.getElementById(`editUnitInput_${idx}`);
+            if (!input) return;
+            const updatedName = input.value.trim();
+            if (!updatedName) {
+                showMessage("Lỗi nhập liệu", "Tên đơn vị công tác không được để trống.", "error");
+                return;
+            }
+            if (window.unitList.some((u, i) => i !== idx && u.toLowerCase() === updatedName.toLowerCase())) {
+                showMessage("Trùng tên đơn vị", "Tên đơn vị này đã trùng với một đơn vị khác trong danh sách.", "error");
+                return;
+            }
+            window.unitList[idx] = updatedName;
+            editingUnitIndex = -1;
+            window.renderUnitDropdown();
+            window.renderAdminUnits();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+        }
+
+        async function deleteUnit(idx) {
+            if (window.unitList.length <= 1) {
+                showMessage("Không thể xóa", "Danh sách phải có ít nhất 01 đơn vị công tác.", "error");
+                return;
+            }
+            window.unitList.splice(idx, 1);
+            if (editingUnitIndex === idx) editingUnitIndex = -1;
+            window.renderUnitDropdown();
+            window.renderAdminUnits();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+        }
+
+        async function resetDefaultUnits() {
+            window.unitList = [...DEFAULT_UNITS];
+            editingUnitIndex = -1;
+            window.renderUnitDropdown();
+            window.renderAdminUnits();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+            showMessage("Đã khôi phục", "Danh sách đơn vị công tác đã được khôi phục về mặc định ban đầu.", "success");
+        }
+// ... existing code ...
+            if (parsedQuestions.length === 0) {
+                throw new Error("Không tìm thấy câu hỏi hợp lệ trong file Word. Đảm bảo mỗi câu bắt đầu bằng 'Câu 1:' và có đủ 4 đáp án A., B., C., D.");
+            }
+
+            window.questionBank = parsedQuestions;
+            window.updateBankCountUI();
+            window.renderAdminQuestions();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+
+            const statusEl = document.getElementById('uploadStatusMsg');
+            statusEl.classList.remove('text-blue-600');
+            statusEl.classList.add('text-green-600');
+            statusEl.textContent = `Thành công! Hệ thống đã nhập và lưu trực tuyến ${parsedQuestions.length} câu hỏi từ file Word.`;
+        }
+// ... existing code ...
+            if (parsedQuestions.length === 0) {
+                throw new Error("File Excel chưa đúng cấu trúc cột (Câu hỏi | Đáp án A | Đáp án B | Đáp án C | Đáp án D | Đáp án đúng A/B/C/D).");
+            }
+
+            window.questionBank = parsedQuestions;
+            window.updateBankCountUI();
+            window.renderAdminQuestions();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+
+            const statusEl = document.getElementById('uploadStatusMsg');
+            statusEl.classList.remove('text-blue-600');
+            statusEl.classList.add('text-green-600');
+            statusEl.textContent = `Thành công! Đã cập nhật và lưu trực tuyến ${parsedQuestions.length} câu hỏi từ file Excel.`;
+        }
+// ... existing code ...
+        async function resetDefaultBank() {
+            window.questionBank = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS));
+            window.updateBankCountUI();
+            window.renderAdminQuestions();
+            if (typeof window.syncSettingsToCloud === 'function') await window.syncSettingsToCloud();
+            const statusEl = document.getElementById('uploadStatusMsg');
+            statusEl.classList.remove('hidden', 'text-red-600');
+            statusEl.classList.add('text-green-600');
+            statusEl.textContent = "Đã khôi phục bộ 25 câu hỏi mặc định ban đầu.";
+        }
+
+        window.renderAdminQuestions = function() {
+            const container = document.getElementById('adminQuestionList');
+            const labels = ['A', 'B', 'C', 'D'];
+            container.innerHTML = window.questionBank.map((q, idx) => `
+                <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+                    <p class="font-bold text-slate-800 mb-1.5">Câu ${idx + 1}: ${q.question}</p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                        ${q.options.map((opt, optIdx) => `
+                            <div class="${optIdx === q.correctIndex ? 'text-red-600 font-bold' : 'text-slate-600'}">
+                                ${labels[optIdx]}. ${opt} ${optIdx === q.correctIndex ? '✓' : ''}
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `).join('');
+        };
+
+        window.renderAdminResults = function() {
+            document.getElementById('adminResultCount').textContent = window.submittedResults.length;
+            const tbody = document.getElementById('adminResultsTableBody');
+
+            if (window.submittedResults.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">Chưa có thí sinh nào hoàn thành bài dự thi.</td></tr>`;
+                return;
+            }
+
+            // Sắp xếp theo điểm cao nhất, sau đó đến thời gian nộp
+            const sorted = [...window.submittedResults].sort((a, b) => b.score - a.score);
+
+            tbody.innerHTML = sorted.map((r, idx) => `
+                <tr class="hover:bg-slate-50">
+                    <td class="p-3 font-medium">${idx + 1}</td>
+                    <td class="p-3 font-bold text-slate-800">${r.fullName}</td>
+                    <td class="p-3 text-slate-600">${r.email}</td>
+                    <td class="p-3 text-slate-700">${r.unit}</td>
+                    <td class="p-3 text-center font-extrabold text-green-600">${r.score}/20</td>
+                    <td class="p-3 text-center font-bold text-amber-600">${r.prediction}</td>
+                    <td class="p-3 text-slate-500">${r.timeTaken}</td>
+                </tr>
+            `).join('');
+        };
+
+        function exportResultsExcel() {
+            if (window.submittedResults.length === 0) {
+                showMessage("Chưa có dữ liệu", "Hiện chưa có bài dự thi nào để xuất file Excel.", "info");
+                return;
+            }
+            const exportData = [
+                ["STT", "Họ và tên", "Tài khoản Gmail", "Đơn vị công tác", "Số điện thoại", "Số câu đúng (/20)", "Dự đoán số người đúng toàn bộ", "Thời gian làm bài", "Thời điểm nộp bài"]
+            ];
+            window.submittedResults.forEach((r, idx) => {
+                exportData.push([
+                    idx + 1, r.fullName, r.email, r.unit, r.phone, r.score, r.prediction, r.timeTaken, r.submittedAt
+                ]);
+            });
+            const ws = XLSX.utils.aoa_to_sheet(exportData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "KetQua_CCHC_2026");
+            XLSX.writeFile(wb, "Bao_Cao_Ket_Qua_Thi_CCHC_Phuong_Thong_Nhat_2026.xlsx");
+        }
+
+        async function clearAllResults() {
+            window.submittedResults = [];
+            window.renderAdminResults();
+            if (typeof window.clearResultsFromCloud === 'function') {
+                await window.clearResultsFromCloud();
+            }
+            showMessage("Đã xóa dữ liệu", "Toàn bộ lịch sử bài thi đã được làm mới.", "success");
+        }
+    </script>
+</body>
+</html>
